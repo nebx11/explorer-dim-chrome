@@ -1,7 +1,7 @@
 // ==WindhawkMod==
 // @id              explorer-dim-chrome
 // @name            Explorer Dim Chrome
-// @description     A calmer dark Windows 11: quieter File Explorer, borderless taskbar and Start menu, compact tray, no window borders
+// @description     A calmer dark Windows 11: quieter File Explorer, no borders on windows, taskbar flyouts, Start, Search and context menus, compact tray
 // @version         2.8
 // @author          nebx11
 // @github          https://github.com/nebx11
@@ -27,6 +27,12 @@
 
 A quieter dark mode for Windows 11, as one small mod.
 
+![File Explorer](https://raw.githubusercontent.com/nebx11/explorer-dim-chrome/271b56ef284c8498b1e57e86950ee4ef1fd053e2/screenshots/file-explorer.png)
+
+![Context menu](https://raw.githubusercontent.com/nebx11/explorer-dim-chrome/271b56ef284c8498b1e57e86950ee4ef1fd053e2/screenshots/context-menu.png)
+![Calendar flyout](https://raw.githubusercontent.com/nebx11/explorer-dim-chrome/271b56ef284c8498b1e57e86950ee4ef1fd053e2/screenshots/calendar.png)
+![Tray overflow](https://raw.githubusercontent.com/nebx11/explorer-dim-chrome/271b56ef284c8498b1e57e86950ee4ef1fd053e2/screenshots/tray-overflow.png)
+
 **File Explorer header**
 - Address bar row and selected tab match the file list background.
 - Address box and search box match the tab strip.
@@ -48,6 +54,9 @@ A quieter dark mode for Windows 11, as one small mod.
 - One even background (no lighter top area).
 - No border around the Windows Search panel.
 
+**Right-click menus**
+- No border on desktop and File Explorer context menus and their submenus.
+
 **All windows**
 - The 1px window border is removed.
 - In dark mode, title bars use a flat colour matching the window body (light
@@ -59,8 +68,14 @@ Open a new File Explorer window after enabling the mod. The tab strip colour
 comes from the Windows Mica backdrop and can't be changed without covering the
 window buttons, so the other header parts are matched to it.
 
-Don't run this together with "Windows 11 File Explorer Styler": only one mod
-can attach to File Explorer's XAML at a time.
+Don't run this together with Windows 11 File Explorer Styler, Windows 11 Taskbar
+Styler, Windows 11 Start Menu Styler or Windows 11 Notification Center Styler:
+only one mod at a time can attach to a XAML framework in a process. This mod
+also includes the tray layout from "Taskbar tray icon spacing and grid", so turn
+that one off too.
+
+Source, screenshots and a one-click installer:
+[github.com/nebx11/explorer-dim-chrome](https://github.com/nebx11/explorer-dim-chrome).
 */
 // ==/WindhawkModReadme==
 
