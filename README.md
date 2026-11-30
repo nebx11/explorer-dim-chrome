@@ -2,6 +2,16 @@
 
 A [Windhawk](https://windhawk.net) mod for a calmer dark Windows 11, in one small mod.
 
+![File Explorer: even header colours, dimmed navigation pane, no window border](screenshots/file-explorer.png)
+
+| Right-click menu | Start menu | Search |
+|:---:|:---:|:---:|
+| ![Desktop context menu without a border](screenshots/context-menu.png) | ![Start menu without a border](screenshots/start-menu.png) | ![Search panel without a border](screenshots/search.png) |
+
+| Calendar | Tray overflow | Taskbar |
+|:---:|:---:|:---:|
+| ![Calendar flyout without a border](screenshots/calendar.png) | ![Tray overflow in a compact grid, no border](screenshots/tray-overflow.png) | ![Taskbar without the top line](screenshots/taskbar.png) |
+
 **File Explorer**
 - Header: the address bar row and the selected tab match the file list. The address and search boxes match the tab strip. Command bar separators and dividers are faded.
 - Navigation pane and file list:
