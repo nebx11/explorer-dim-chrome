@@ -2,7 +2,7 @@
 // @id              explorer-dim-chrome
 // @name            Explorer Dim Chrome
 // @description     A calmer dark Windows 11: quieter File Explorer, no borders on windows, taskbar flyouts, Start, Search and context menus, compact tray
-// @version         2.9
+// @version         2.10
 // @author          nebx11
 // @github          https://github.com/nebx11
 // @include         explorer.exe

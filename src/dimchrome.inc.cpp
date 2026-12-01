@@ -541,7 +541,6 @@ constexpr DWORD kTextColor = 36;     // DWMWA_TEXT_COLOR
 constexpr DWORD kColorNone = 0xFFFFFFFE;
 constexpr DWORD kColorDefault = 0xFFFFFFFF;
 constexpr COLORREF kLightCaptionText = RGB(0xFF, 0xFF, 0xFF);
-constexpr UINT kMsgReapply = WM_APP + 1;
 
 std::atomic<bool> g_started;
 HANDLE g_thread;
@@ -549,7 +548,10 @@ DWORD g_threadId;
 
 // Frame thread only.
 bool g_dark = true;
-std::unordered_set<HWND> g_touched;  // windows the mod changed
+// What the mod set on each window, so it only ever resets its own values and
+// leaves colours that apps set themselves alone.
+enum : BYTE { kSetBorder = 1, kSetCaption = 2 };
+std::unordered_map<HWND, BYTE> g_touched;
 
 // Explorer's own popups (WinUI 3 context menus) set their border colour each
 // time they open; keep it at "none" while border removal is on.
@@ -572,14 +574,31 @@ HRESULT SetAttribute(HWND hwnd, DWORD attr, DWORD value) {
 
 void Apply(HWND hwnd) {
     bool caption = g_settings.captionColorRef != kColorDefault && g_dark;
-    if (!g_settings.removeBorders && !caption && !g_touched.contains(hwnd)) {
-        return;
+    auto it = g_touched.find(hwnd);
+    BYTE set = it != g_touched.end() ? it->second : 0;
+    BYTE was = set;
+
+    if (g_settings.removeBorders) {
+        SetAttribute(hwnd, kBorderColor, kColorNone);
+        set |= kSetBorder;
     }
-    SetAttribute(hwnd, kBorderColor, g_settings.removeBorders ? kColorNone : kColorDefault);
-    SetAttribute(hwnd, kCaptionColor, caption ? g_settings.captionColorRef : kColorDefault);
-    // Apps without dark title bars keep dark caption text; make it readable.
-    SetAttribute(hwnd, kTextColor, caption ? kLightCaptionText : kColorDefault);
-    g_touched.insert(hwnd);
+    if (caption) {
+        SetAttribute(hwnd, kCaptionColor, g_settings.captionColorRef);
+        // Apps without dark title bars keep dark caption text; make it readable.
+        SetAttribute(hwnd, kTextColor, kLightCaptionText);
+        set |= kSetCaption;
+    } else if (set & kSetCaption) {
+        // Back to light mode: undo only what the mod set.
+        SetAttribute(hwnd, kCaptionColor, kColorDefault);
+        SetAttribute(hwnd, kTextColor, kColorDefault);
+        set &= ~kSetCaption;
+    }
+
+    if (set) {
+        g_touched[hwnd] = set;
+    } else if (was) {
+        g_touched.erase(hwnd);
+    }
 }
 
 void ApplyAll() {
@@ -593,16 +612,20 @@ void ApplyAll() {
 
 // Puts back the defaults on the windows the mod changed (and that still exist).
 void RestoreTouched() {
-    for (HWND hwnd : g_touched) {
-        if (IsWindow(hwnd)) {
+    for (auto [hwnd, set] : g_touched) {
+        if (!IsWindow(hwnd)) {
+            continue;
+        }
+        if (set & kSetBorder) {
             SetAttribute(hwnd, kBorderColor, kColorDefault);
+        }
+        if (set & kSetCaption) {
             SetAttribute(hwnd, kCaptionColor, kColorDefault);
             SetAttribute(hwnd, kTextColor, kColorDefault);
         }
     }
     g_touched.clear();
 }
-
 void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject != OBJID_WINDOW || !hwnd) {
         return;
@@ -664,11 +687,7 @@ DWORD WINAPI ThreadProc(LPVOID readyEvent) {
                 quit = true;
                 break;
             }
-            if (msg.message == kMsgReapply && !msg.hwnd) {
-                g_dark = ReadDarkMode();
-                ApplyAll();
-                continue;
-            }
+
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }
@@ -690,6 +709,10 @@ DWORD WINAPI ThreadProc(LPVOID readyEvent) {
 // Called in the shell process once the taskbar window exists (from
 // Wh_ModAfterInit, or when Explorer creates the taskbar after the mod loaded).
 void Start() {
+    // Nothing to do with both features off.
+    if (!g_settings.removeBorders && g_settings.captionColorRef == kColorDefault) {
+        return;
+    }
     if (g_started.exchange(true)) {
         return;
     }
@@ -704,11 +727,6 @@ void Start() {
     CloseHandle(ready);
 }
 
-void Reapply() {
-    if (g_thread) {
-        PostThreadMessage(g_threadId, kMsgReapply, 0, 0);
-    }
-}
 
 void Stop() {
     g_guardBorders = false;

@@ -31,6 +31,33 @@ struct IXamlDiagnosticsTestHooks : IUnknown {
     virtual HRESULT STDMETHODCALLTYPE TryGetDispatcherQueueForObject(InstanceHandle, void**) = 0;
 };
 
+// Runs proc synchronously on the window's thread.
+void RunOnWindowThread(HWND hwnd, void (*proc)()) {
+    static const UINT msg = RegisterWindowMessage(L"Windhawk_RunOnWindowThread_" WH_MOD_ID);
+    DWORD tid = GetWindowThreadProcessId(hwnd, nullptr);
+    if (!tid) {
+        return;
+    }
+    if (tid == GetCurrentThreadId()) {
+        proc();
+        return;
+    }
+    HHOOK hook = SetWindowsHookEx(
+        WH_CALLWNDPROC,
+        [](int code, WPARAM wp, LPARAM lp) -> LRESULT {
+            auto cwp = (const CWPSTRUCT*)lp;
+            if (code == HC_ACTION && cwp->message == msg) {
+                ((void (*)())cwp->lParam)();
+            }
+            return CallNextHookEx(nullptr, code, wp, lp);
+        },
+        nullptr, tid);
+    if (hook) {
+        SendMessage(hwnd, msg, 0, (LPARAM)proc);
+        UnhookWindowsHookEx(hook);
+    }
+}
+
 template <class Traits>
 class VisualTreeWatcher;
 
@@ -62,18 +89,73 @@ struct XamlHook {
     [[clang::no_destroy]] static inline std::vector<EnabledThread> enabledThreads;
     static inline SRWLOCK enabledThreadsLock = SRWLOCK_INIT;
 
-    static void RegisterCurrentThread() {
-        EnabledThread entry{GetCurrentThreadId(), OpenThread(SYNCHRONIZE, FALSE, GetCurrentThreadId())};
+    static typename Traits::DispatcherQueue CurrentQueue() {
         try {
-            entry.queue = Traits::DispatcherQueue::GetForCurrentThread();
+            return Traits::DispatcherQueue::GetForCurrentThread();
         } catch (...) {
+            return nullptr;
         }
-        if (!entry.queue) {
-            Wh_Log(L"No dispatcher queue on thread %u", entry.id);
-        }
+    }
+
+    // The queue may not exist yet when a thread is enabled (the desktop thread
+    // gets WinUI 3 content only with its first context menu). Teardown falls
+    // back to the thread's windows if it never appears.
+    static void RegisterCurrentThread() {
+        EnabledThread entry{GetCurrentThreadId(), OpenThread(SYNCHRONIZE, FALSE, GetCurrentThreadId()),
+                            CurrentQueue()};
         AcquireSRWLockExclusive(&enabledThreadsLock);
+        // Forget threads that have exited (each File Explorer window has one).
+        std::erase_if(enabledThreads, [](EnabledThread& t) {
+            if (!t.handle || WaitForSingleObject(t.handle, 0) != WAIT_OBJECT_0) {
+                return false;
+            }
+            CloseHandle(t.handle);
+            return true;
+        });
         enabledThreads.push_back(std::move(entry));
         ReleaseSRWLockExclusive(&enabledThreadsLock);
+    }
+
+    // Called on enabled threads as reports arrive, to pick up a queue that
+    // didn't exist when the thread was registered.
+    static inline thread_local bool threadQueueKnown;
+    static void UpdateCurrentThreadQueue() {
+        if (threadQueueKnown) {
+            return;
+        }
+        auto queue = CurrentQueue();
+        if (!queue) {
+            return;
+        }
+        threadQueueKnown = true;
+        DWORD id = GetCurrentThreadId();
+        AcquireSRWLockExclusive(&enabledThreadsLock);
+        for (auto& t : enabledThreads) {
+            if (t.id == id && !t.queue) {
+                t.queue = queue;
+            }
+        }
+        ReleaseSRWLockExclusive(&enabledThreadsLock);
+    }
+
+    // Fallback teardown for a thread without a queue: through one of its
+    // windows, if it still has any.
+    static void TeardownThroughWindow(DWORD threadId) {
+        HWND hwnd = nullptr;
+        EnumThreadWindows(
+            threadId,
+            [](HWND w, LPARAM lp) -> BOOL {
+                *reinterpret_cast<HWND*>(lp) = w;
+                return FALSE;
+            },
+            reinterpret_cast<LPARAM>(&hwnd));
+        if (hwnd) {
+            RunOnWindowThread(hwnd, [] {
+                if (threadEnabled) {
+                    TeardownCurrentThread();
+                }
+            });
+        }
     }
 
     static winrt::com_ptr<Watcher> GetWatcher() {
@@ -174,11 +256,16 @@ struct XamlHook {
 
     // Enables the current thread and makes sure the TAP is attached.
     static void EnableCurrentThread() {
-        if (stopping || threadEnabled) {
+        if (stopping) {
             return;
         }
-        threadEnabled = true;
-        RegisterCurrentThread();
+        if (!threadEnabled) {
+            threadEnabled = true;
+            threadQueueKnown = false;
+            RegisterCurrentThread();
+        }
+        // Even on an enabled thread: a new window there may come after the
+        // retries have run out.
         if (tapInjected.exchange(true)) {
             return;
         }
@@ -223,7 +310,9 @@ struct XamlHook {
         for (auto& thread : threads) {
             if (thread.id == GetCurrentThreadId()) {
                 TeardownCurrentThread();
-            } else if (thread.queue && thread.handle) {
+            } else if (!thread.queue) {
+                TeardownThroughWindow(thread.id);
+            } else if (thread.handle) {
                 HANDLE done = CreateEvent(nullptr, TRUE, FALSE, nullptr);
                 bool queued = false;
                 try {
@@ -240,6 +329,8 @@ struct XamlHook {
                     // everything it held) is gone.
                     HANDLE waits[] = {done, thread.handle};
                     WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                } else {
+                    TeardownThroughWindow(thread.id);
                 }
                 if (done) {
                     CloseHandle(done);
@@ -322,6 +413,7 @@ class VisualTreeWatcher
         if (!Hook::threadEnabled) {
             return S_OK;
         }
+        Hook::UpdateCurrentThreadQueue();
         if (mutation == Add) {
             try {
                 wf::IInspectable obj;
@@ -494,33 +586,6 @@ struct AppliedValues {
     }
 };
 // ---------------------------------------------------------------- window helpers
-
-// Runs proc synchronously on the window's thread.
-void RunOnWindowThread(HWND hwnd, void (*proc)()) {
-    static const UINT msg = RegisterWindowMessage(L"Windhawk_RunOnWindowThread_" WH_MOD_ID);
-    DWORD tid = GetWindowThreadProcessId(hwnd, nullptr);
-    if (!tid) {
-        return;
-    }
-    if (tid == GetCurrentThreadId()) {
-        proc();
-        return;
-    }
-    HHOOK hook = SetWindowsHookEx(
-        WH_CALLWNDPROC,
-        [](int code, WPARAM wp, LPARAM lp) -> LRESULT {
-            auto cwp = (const CWPSTRUCT*)lp;
-            if (code == HC_ACTION && cwp->message == msg) {
-                ((void (*)())cwp->lParam)();
-            }
-            return CallNextHookEx(nullptr, code, wp, lp);
-        },
-        nullptr, tid);
-    if (hook) {
-        SendMessage(hwnd, msg, 0, (LPARAM)proc);
-        UnhookWindowsHookEx(hook);
-    }
-}
 
 template <class Pred>
 std::vector<HWND> ProcessWindows(Pred pred) {

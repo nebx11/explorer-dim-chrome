@@ -168,12 +168,13 @@ void AttachLater(HWND hwnd) {
             },
             hwnd, &g_delayEnv);
     }
-    ReleaseSRWLockExclusive(&g_delayLock);
+    // Armed under the lock: CancelDelayedAttaches can't close it in between.
     if (timer) {
         FILETIME due = {};
         *(LONGLONG*)&due = -1000 * 10000LL;  // 1 s
         SetThreadpoolTimer(timer, &due, 0, 0);
     }
+    ReleaseSRWLockExclusive(&g_delayLock);
 }
 
 void CancelDelayedAttaches() {

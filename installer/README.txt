@@ -14,6 +14,6 @@ What Install does
      Styler, Taskbar Styler, Start Menu Styler, Taskbar tray icon spacing.
   4. Restarts Windhawk, Explorer and the shell hosts.
 
-Mod version: 2.9, built with Windhawk 1.7.3.
+Mod version: 2.10, built with Windhawk 1.7.3.
 If the mod doesn't take effect on a newer Windhawk, open Windhawk >
 Explorer Dim Chrome > Details > Edit > Compile Mod.
