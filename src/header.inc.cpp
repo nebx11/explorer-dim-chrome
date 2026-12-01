@@ -2,7 +2,7 @@
 // @id              explorer-dim-chrome
 // @name            Explorer Dim Chrome
 // @description     A calmer dark Windows 11: quieter File Explorer, no borders on windows, taskbar flyouts, Start, Search and context menus, compact tray
-// @version         2.10
+// @version         2.11
 // @author          nebx11
 // @github          https://github.com/nebx11
 // @include         explorer.exe
@@ -41,6 +41,9 @@ A quieter dark mode for Windows 11, as one small mod.
 **Navigation pane and file list**
 - Scrollbars, tree chevrons and pin icons are dimmed.
 - Separator lines and the pane splitter are dimmed.
+- In light mode, pins are drawn at 70% opacity, and thin lines (the colour of
+  the line under the command bar) separate the navigation pane from the files
+  and the status bar from the panes above it.
 - Hover and selection highlights are softer.
 
 **Taskbar**
@@ -133,8 +136,14 @@ Source, screenshots and a one-click installer:
   $name: Dim tree chevrons
 - dimPins: true
   $name: Dim pin icons
+- lightPinOpacity: 70
+  $name: Pin opacity in light mode (%)
+  $description: 100 = unchanged. Dark mode uses the dimmed brightness above.
 - dimSeparators: true
   $name: Dim separator lines and pane splitter
+- lightPaneDivider: true
+  $name: Pane divider lines in light mode
+  $description: 1px #E5E5E5 lines, like the one under the command bar, between the navigation pane and the files and above the status bar.
 - removeWindowBorders: true
   $name: Remove window borders
   $description: Removes the 1px border Windows 11 draws around every window.

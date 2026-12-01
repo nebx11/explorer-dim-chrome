@@ -16,6 +16,7 @@ A [Windhawk](https://windhawk.net) mod for a calmer dark Windows 11, in one smal
 - Header: the address bar row and the selected tab match the file list. The address and search boxes match the tab strip. Command bar separators and dividers are faded.
 - Navigation pane and file list:
   - Scrollbars, tree chevrons, pin icons, separator lines and the pane splitter are dimmed.
+  - In light mode, pins are drawn at 70% opacity, and thin lines (the colour of the line under the command bar) separate the navigation pane from the files and the status bar from the panes above it.
   - Hover and selection highlights are softer.
 
 **Taskbar**
@@ -59,6 +60,8 @@ Don't run it together with *Windows 11 File Explorer Styler*, *Windows 11 Taskba
 | Dimmed brightness / when hovered | 50% / 70% |
 | Hover/selection highlight strength | 50% |
 | Dim scrollbars, chevrons, pins, separators | on |
+| Pin opacity in light mode | 70% |
+| Pane divider lines in light mode | on |
 | Remove window borders | on |
 | Hide the taskbar top line / remove taskbar flyout borders | on |
 | Remove context menu borders | on |
@@ -77,7 +80,7 @@ Don't run it together with *Windows 11 File Explorer Styler*, *Windows 11 Taskba
 | Context menus | explorer.exe | XAML diagnostics on WinUI 3 |
 | Start menu | StartMenuExperienceHost.exe | XAML diagnostics on system XAML |
 | Search panel border | SearchHost.exe | XAML diagnostics on system XAML |
-| Nav pane and file list dimming | explorer.exe | Hooks on uxtheme/GDI drawing (scrollbars, chevrons, pins, separators, highlights) |
+| Nav pane and file list dimming | explorer.exe | Hooks on uxtheme/GDI drawing (scrollbars, chevrons, pins, separators, highlights); the light-mode status bar line is drawn when the folder view finishes painting (`EndPaint`) |
 | Tray icon layout | explorer.exe | Symbol hooks on the taskbar's tray code |
 | Window borders, title bars | explorer.exe (the process that owns the taskbar) | `DwmSetWindowAttribute` on every top-level window |
 
