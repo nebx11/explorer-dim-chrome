@@ -23,74 +23,6 @@ bool g_evenStartBackground = true;  // hide the Start menu's lighter top overlay
 
 thread_local xaml::AppliedValues<wux::DependencyObject, wux::DependencyProperty> g_applied;
 
-#if DIMCHROME_DEBUG_LOG
-// Debug: log elements that draw an outline, with their parent chain.
-void DumpBordered(wux::FrameworkElement const& fe, std::wstring const& type, std::wstring const& name) {
-    static thread_local std::unordered_set<std::wstring> seen;
-    wux::Thickness th{};
-    wux::Media::Brush brush{nullptr};
-    if (auto c = fe.try_as<wux::Controls::Control>()) { th = c.BorderThickness(); brush = c.BorderBrush(); }
-    else if (auto b = fe.try_as<wux::Controls::Border>()) { th = b.BorderThickness(); brush = b.BorderBrush(); }
-    else if (auto g = fe.try_as<wux::Controls::Grid>()) { th = g.BorderThickness(); brush = g.BorderBrush(); }
-    else if (auto s = fe.try_as<wux::Controls::StackPanel>()) { th = s.BorderThickness(); brush = s.BorderBrush(); }
-    if (!brush || (th.Left == 0 && th.Top == 0 && th.Right == 0 && th.Bottom == 0)) return;
-    std::wstring col;
-    if (auto sc = brush.try_as<wux::Media::SolidColorBrush>()) {
-        auto c = sc.Color(); wchar_t b[24]; swprintf_s(b, L"#%02X%02X%02X%02X", c.A, c.R, c.G, c.B); col = b;
-        if (c.A == 0) return;  // invisible
-    } else col = winrt::get_class_name(brush).c_str();
-    std::wstring chain;
-    wux::DependencyObject d = fe;
-    for (int i = 0; i < 5 && (d = wux::Media::VisualTreeHelper::GetParent(d)); ++i) {
-        chain += L" < "; chain += winrt::get_class_name(d);
-        if (auto pf = d.try_as<wux::FrameworkElement>(); pf && !pf.Name().empty()) chain += L"#" + std::wstring(pf.Name());
-    }
-    wchar_t buf[64]; swprintf_s(buf, L" th=%.1f,%.1f,%.1f,%.1f ", th.Left, th.Top, th.Right, th.Bottom);
-    std::wstring line = type + L"#" + name + buf + col + chain;
-    if (!seen.insert(line).second) return;
-    DbgLog(L"BD %s", line.c_str());
-}
-
-// Debug: log Start menu elements that paint a background (to find targets).
-[[maybe_unused]] void DumpBackground(wux::FrameworkElement const& fe, std::wstring const& type, std::wstring const& name) {
-    static thread_local std::unordered_set<std::wstring> seen;
-    wux::Media::Brush brush{nullptr};
-    if (auto p = fe.try_as<wux::Controls::Panel>()) brush = p.Background();
-    else if (auto b = fe.try_as<wux::Controls::Border>()) brush = b.Background();
-    else if (auto c = fe.try_as<wux::Controls::Control>()) brush = c.Background();
-    std::wstring extra;
-    if (auto b = fe.try_as<wux::Controls::Border>()) {
-        auto th = b.BorderThickness(); wchar_t buf[96];
-        auto bb = b.BorderBrush().try_as<wux::Media::SolidColorBrush>();
-        swprintf_s(buf, L" border=%.1f,%.1f,%.1f,%.1f", th.Left, th.Top, th.Right, th.Bottom); extra += buf;
-        if (bb) { auto c = bb.Color(); swprintf_s(buf, L" borderBrush=#%02X%02X%02X%02X", c.A, c.R, c.G, c.B); extra += buf; }
-        else if (b.BorderBrush()) { extra += L" borderBrush="; extra += winrt::get_class_name(b.BorderBrush()); }
-    }
-    if (auto s = fe.try_as<wux::Shapes::Shape>()) {
-        wchar_t buf[96]; swprintf_s(buf, L" shape %.0fx%.0f strokeTh=%.1f", fe.ActualWidth(), fe.ActualHeight(), s.StrokeThickness()); extra += buf;
-        if (auto st = s.Stroke().try_as<wux::Media::SolidColorBrush>()) { auto c = st.Color(); swprintf_s(buf, L" stroke=#%02X%02X%02X%02X", c.A, c.R, c.G, c.B); extra += buf; }
-        if (auto fl = s.Fill().try_as<wux::Media::SolidColorBrush>()) { auto c = fl.Color(); swprintf_s(buf, L" fill=#%02X%02X%02X%02X", c.A, c.R, c.G, c.B); extra += buf; }
-        brush = s.Fill();
-    }
-    if (!brush && extra.empty()) return;
-    std::wstring desc = brush ? std::wstring(winrt::get_class_name(brush)) : std::wstring(L"(no bg)");
-    if (auto s = brush.try_as<wux::Media::SolidColorBrush>()) {
-        auto c = s.Color(); wchar_t buf[40]; swprintf_s(buf, L" #%02X%02X%02X%02X op=%.2f", c.A, c.R, c.G, c.B, s.Opacity()); desc += buf;
-    } else if (auto a = brush.try_as<wux::Media::AcrylicBrush>()) {
-        auto c = a.TintColor(); auto fb = a.FallbackColor(); wchar_t buf[80];
-        swprintf_s(buf, L" tint=#%02X%02X%02X%02X tintOp=%.2f fallback=#%02X%02X%02X%02X", c.A, c.R, c.G, c.B, a.TintOpacity(), fb.A, fb.R, fb.G, fb.B); desc += buf;
-    }
-    std::wstring parent;
-    if (auto p = wux::Media::VisualTreeHelper::GetParent(fe)) {
-        parent = winrt::get_class_name(p);
-        if (auto pf = p.try_as<wux::FrameworkElement>()) parent += L"#" + std::wstring(pf.Name());
-    }
-    desc += extra;
-    std::wstring key = type + L"#" + name + L"|" + desc + L"|" + parent;
-    if (!seen.insert(key).second) return;
-    DbgLog(L"BG %s#%s  %s  parent=%s", type.c_str(), name.c_str(), desc.c_str(), parent.c_str());
-}
-#endif
 
 struct Traits {
     // {9D7C2E61-0B4A-4F8E-A6D3-5E1C8B2F7A42}
@@ -100,7 +32,7 @@ struct Traits {
     using DispatcherQueue = winrt::Windows::System::DispatcherQueue;
 
     static HMODULE DiagnosticsModule() {
-        return LoadLibraryEx(L"Windows.UI.Xaml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return GetModuleHandle(L"Windows.UI.Xaml.dll");
     }
 
     static bool ApplyRules(wf::IInspectable const& obj) {
@@ -110,16 +42,7 @@ struct Traits {
         }
         std::wstring type(winrt::get_class_name(fe));
         std::wstring name(fe.Name());
-#if DIMCHROME_DEBUG_LOG
-        try {
-            DumpBordered(fe, type, name);
-        } catch (...) {
-        }
-#endif
 
-        if (name == L"BackgroundStroke" || name == L"AcrylicBorder") {
-            DbgLog(L"tbui candidate %s#%s", type.c_str(), name.c_str());
-        }
         if (g_hideTopLine && name == L"BackgroundStroke" && xaml::EndsWith(type, L".Rectangle")) {
             // Visibility alone can be overridden by the taskbar's own state
             // animations, so also make the line fully transparent.
@@ -127,7 +50,6 @@ struct Traits {
             g_applied.Set(fe, wux::UIElement::OpacityProperty(), winrt::box_value(0.0));
             g_applied.Set(fe, wux::Shapes::Shape::FillProperty(),
                           wux::Media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
-            DbgLog(L"tbui hid BackgroundStroke: vis=%d op=%.2f", (int)fe.Visibility(), fe.Opacity());
             return true;
         }
         if (g_isStartMenuProcess && g_evenStartBackground && name == L"AcrylicOverlay" &&
@@ -220,29 +142,60 @@ bool IsTaskbarXamlWindow(HWND hwnd) {
     return false;
 }
 
-void OnWindowCreated(HWND hwnd) {
-    if (xaml::ClassIs(hwnd, L"Windows.UI.Composition.DesktopWindowContentBridge")) {
-        WCHAR pc[64] = L"";
-        GetClassName(GetParent(hwnd), pc, 64);
-        DbgLog(L"bridge created, parent=%s match=%d", pc, (int)IsTaskbarXamlWindow(hwnd));
+// Delayed attach timers (Search and the shell hosts). They belong to a cleanup
+// group, so that uninit can cancel the pending ones and wait for running ones.
+SRWLOCK g_delayLock = SRWLOCK_INIT;
+PTP_CLEANUP_GROUP g_delayGroup;
+TP_CALLBACK_ENVIRON g_delayEnv;
+std::atomic<bool> g_stopping;
+
+void AttachLater(HWND hwnd) {
+    AcquireSRWLockExclusive(&g_delayLock);
+    if (!g_stopping && !g_delayGroup) {
+        g_delayGroup = CreateThreadpoolCleanupGroup();
+        if (g_delayGroup) {
+            InitializeThreadpoolEnvironment(&g_delayEnv);
+            SetThreadpoolCallbackCleanupGroup(&g_delayEnv, g_delayGroup, nullptr);
+        }
     }
+    PTP_TIMER timer = nullptr;
+    if (!g_stopping && g_delayGroup) {
+        timer = CreateThreadpoolTimer(
+            [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) {
+                if (!g_stopping) {
+                    xaml::RunOnWindowThread((HWND)ctx, [] { Hook::EnableCurrentThread(); });
+                }
+            },
+            hwnd, &g_delayEnv);
+    }
+    ReleaseSRWLockExclusive(&g_delayLock);
+    if (timer) {
+        FILETIME due = {};
+        *(LONGLONG*)&due = -1000 * 10000LL;  // 1 s
+        SetThreadpoolTimer(timer, &due, 0, 0);
+    }
+}
+
+void CancelDelayedAttaches() {
+    AcquireSRWLockExclusive(&g_delayLock);
+    g_stopping = true;
+    PTP_CLEANUP_GROUP group = std::exchange(g_delayGroup, nullptr);
+    ReleaseSRWLockExclusive(&g_delayLock);
+    if (group) {
+        CloseThreadpoolCleanupGroupMembers(group, TRUE, nullptr);
+        CloseThreadpoolCleanupGroup(group);
+        DestroyThreadpoolEnvironment(&g_delayEnv);
+    }
+}
+
+void OnWindowCreated(HWND hwnd) {
     if (!Enabled() || !IsTaskbarXamlWindow(hwnd)) {
         return;
     }
     if (g_isSearchProcess || g_isShellProcess) {
-        // Search's XAML isn't ready when its window is created; attach a
+        // The XAML of these isn't ready when the window is created; attach a
         // moment later, on the window's own thread.
-        PTP_TIMER timer = CreateThreadpoolTimer(
-            [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER t) {
-                xaml::RunOnWindowThread((HWND)ctx, [] { Hook::EnableCurrentThread(); });
-                CloseThreadpoolTimer(t);
-            },
-            hwnd, nullptr);
-        if (timer) {
-            FILETIME due = {};
-            *(LONGLONG*)&due = -1000 * 10000LL;  // 1 s
-            SetThreadpoolTimer(timer, &due, 0, 0);
-        }
+        AttachLater(hwnd);
         return;
     }
     Hook::EnableCurrentThread();
@@ -268,20 +221,14 @@ void AfterInit() {
         return;
     }
     auto windows = ExistingWindows();
-    DbgLog(L"tbui AfterInit: %d existing windows", (int)windows.size());
     for (HWND hwnd : windows) {
         xaml::RunOnWindowThread(hwnd, [] { Hook::EnableCurrentThread(); });
     }
 }
 
 void Uninit() {
-    for (HWND hwnd : ExistingWindows()) {
-        xaml::RunOnWindowThread(hwnd, [] {
-            if (Hook::threadEnabled) {
-                Hook::TeardownCurrentThread();
-            }
-        });
-    }
+    CancelDelayedAttaches();
+    Hook::TeardownAllThreads();
     Hook::Detach();
 }
 
@@ -293,7 +240,12 @@ void Uninit() {
 
 namespace xamlglue {
 
+bool g_explorerProcess = false;  // set by Wh_ModInit
+
 void OnWindowCreated(HWND hwnd) {
+    if (g_explorerProcess && xaml::ClassIs(hwnd, L"Shell_TrayWnd")) {
+        dimchrome::OnTaskbarCreated();
+    }
     exui::OnWindowCreated(hwnd);
     tbui::OnWindowCreated(hwnd);
 }

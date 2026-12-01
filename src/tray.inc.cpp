@@ -1618,8 +1618,18 @@ bool HookTaskbarDllSymbols() {
 
 // ---------------------------------------------------------------- entry points
 
+// Whether any tray hook was queued; BeforeUninit must run if so.
+bool g_hooksQueued = false;
+
+// The original mod returned FALSE from Wh_ModInit on failure, which this mod
+// can't do (the rest of it should keep working). So nothing is queued unless
+// every lookup succeeded.
 bool Init() {
     LoadSettings();
+
+    if (!HookTaskbarDllSymbols()) {
+        return false;
+    }
 
     if (HMODULE systemTrayModule = GetSystemTrayModuleHandle()) {
         g_systemTrayModuleHooked = true;
@@ -1638,7 +1648,8 @@ bool Init() {
                                        &LoadLibraryExW_Original);
     }
 
-    return HookTaskbarDllSymbols();
+    g_hooksQueued = true;
+    return true;
 }
 
 void AfterInit() {

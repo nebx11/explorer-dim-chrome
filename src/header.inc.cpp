@@ -2,7 +2,7 @@
 // @id              explorer-dim-chrome
 // @name            Explorer Dim Chrome
 // @description     A calmer dark Windows 11: quieter File Explorer, no borders on windows, taskbar flyouts, Start, Search and context menus, compact tray
-// @version         2.8
+// @version         2.9
 // @author          nebx11
 // @github          https://github.com/nebx11
 // @include         explorer.exe
@@ -68,9 +68,39 @@ Open a new File Explorer window after enabling the mod. The tab strip colour
 comes from the Windows Mica backdrop and can't be changed without covering the
 window buttons, so the other header parts are matched to it.
 
+**Why one mod, and credits**
+
+The parts are bundled on purpose: the calm, borderless look only works when
+every surface changes together and shares the same few tones (#191919 body,
+#202020 header, #262626 lines). Some parts overlap with existing mods, which
+are great choices if you only want one piece:
+
+- Tray icon layout: the code is from
+  [Taskbar tray icon spacing and grid](https://windhawk.net/mods/taskbar-notification-icon-spacing)
+  by m417z (GPL-3.0), included with credit.
+- XAML styling approach: the Windows 11
+  [File Explorer](https://windhawk.net/mods/windows-11-file-explorer-styler),
+  [Taskbar](https://windhawk.net/mods/windows-11-taskbar-styler),
+  [Start Menu](https://windhawk.net/mods/windows-11-start-menu-styler) and
+  [Notification Center](https://windhawk.net/mods/windows-11-notification-center-styler)
+  Styler mods by m417z.
+- Shell and window borders:
+  [Windows Border Switch](https://windhawk.net/mods/windows-border-switch) by
+  CTravkin and [Invisible Window Borders](https://windhawk.net/mods/invisible-borders)
+  by Bo0ii.
+- Title bar colours:
+  [Windows 11 Custom Title Bar Colours](https://windhawk.net/mods/win11-custom-title-bar-colours)
+  by Th3Fanbus and
+  [Auto Custom Titlebar Colors](https://windhawk.net/mods/auto-custom-titlebar-colors)
+  by Lone.
+
+New in this mod: the dimming of File Explorer's Win32 parts (scrollbars, tree
+chevrons, pins, separators, hover and selection highlights) and matching the
+File Explorer header to the window body.
 Don't run this together with Windows 11 File Explorer Styler, Windows 11 Taskbar
-Styler, Windows 11 Start Menu Styler or Windows 11 Notification Center Styler:
-only one mod at a time can attach to a XAML framework in a process. This mod
+Styler, Windows 11 Start Menu Styler, Windows 11 Notification Center Styler,
+UWPSpy or TranslucentTB: they all use XAML diagnostics, and only one of them can
+attach to a XAML framework in a process. This mod
 also includes the tray layout from "Taskbar tray icon spacing and grid", so turn
 that one off too.
 

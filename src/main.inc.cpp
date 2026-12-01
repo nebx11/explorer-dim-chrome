@@ -17,7 +17,7 @@ Process DetectProcess() {
     if (name && _wcsicmp(name + 1, L"StartMenuExperienceHost.exe") == 0) {
         return Process::StartMenu;
     }
-    if (name && (_wcsicmp(name + 1, L"SearchHost.exe") == 0 || _wcsicmp(name + 1, L"SearchApp.exe") == 0)) {
+    if (name && _wcsicmp(name + 1, L"SearchHost.exe") == 0) {
         return Process::Search;
     }
     // Quick Settings, the notification centre/calendar and toasts.
@@ -64,6 +64,7 @@ BOOL Wh_ModInit() {
         return TRUE;
     }
 
+    xamlglue::g_explorerProcess = true;
     dimchrome::LoadSettings();
     exui::g_enabled = Wh_GetIntSetting(L"styleExplorerHeader");
     exui::g_noMenuBorder = Wh_GetIntSetting(L"noContextMenuBorder");
@@ -75,7 +76,7 @@ BOOL Wh_ModInit() {
     xamlglue::Init();
 
     // A failure here (e.g. symbols not found after a Windows update) only
-    // disables the tray layout, not the rest of the mod.
+    // disables the tray layout: tray::Init queues no hooks unless it succeeds.
     if (g_trayEnabled && !tray::Init()) {
         Wh_Log(L"Tray layout unavailable");
         g_trayEnabled = false;
@@ -96,7 +97,7 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModBeforeUninit() {
-    if (g_process == Process::Explorer && g_trayEnabled) {
+    if (g_process == Process::Explorer && tray::g_hooksQueued) {
         tray::BeforeUninit();
     }
 }

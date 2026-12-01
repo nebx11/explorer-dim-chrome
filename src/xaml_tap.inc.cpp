@@ -48,8 +48,33 @@ struct XamlHook {
     [[clang::no_destroy]] static inline winrt::com_ptr<Watcher> watcher;
     static inline SRWLOCK watcherLock = SRWLOCK_INIT;
     static inline std::atomic<bool> tapInjected;
+    static inline std::atomic<bool> stopping;  // set by Detach(); no new work after it
     static inline PTP_TIMER retryTimer;
     static inline std::atomic<int> retriesLeft;
+
+    // Every thread that was ever enabled, so uninit reaches it even after the
+    // window that enabled it has closed.
+    struct EnabledThread {
+        DWORD id;
+        HANDLE handle;  // SYNCHRONIZE, to notice the thread exiting
+        typename Traits::DispatcherQueue queue{nullptr};
+    };
+    [[clang::no_destroy]] static inline std::vector<EnabledThread> enabledThreads;
+    static inline SRWLOCK enabledThreadsLock = SRWLOCK_INIT;
+
+    static void RegisterCurrentThread() {
+        EnabledThread entry{GetCurrentThreadId(), OpenThread(SYNCHRONIZE, FALSE, GetCurrentThreadId())};
+        try {
+            entry.queue = Traits::DispatcherQueue::GetForCurrentThread();
+        } catch (...) {
+        }
+        if (!entry.queue) {
+            Wh_Log(L"No dispatcher queue on thread %u", entry.id);
+        }
+        AcquireSRWLockExclusive(&enabledThreadsLock);
+        enabledThreads.push_back(std::move(entry));
+        ReleaseSRWLockExclusive(&enabledThreadsLock);
+    }
 
     static winrt::com_ptr<Watcher> GetWatcher() {
         AcquireSRWLockShared(&watcherLock);
@@ -100,7 +125,6 @@ struct XamlHook {
         }
         HMODULE diag = Traits::DiagnosticsModule();
         if (!diag) {
-            DbgLog(L"InjectTAP %s: diagnostics module not loaded", Traits::kConnectionPrefix);
             return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
         }
         auto ixde = reinterpret_cast<decltype(&InitializeXamlDiagnosticsEx)>(
@@ -115,7 +139,7 @@ struct XamlHook {
             wsprintf(conn, L"%s%d", Traits::kConnectionPrefix, i);
             hr = ixde(conn, GetCurrentProcessId(), L"", location, Traits::kClsid, nullptr);
             if (hr != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
-                DbgLog(L"InjectTAP %s%d -> %08X", Traits::kConnectionPrefix, i, hr);
+                Wh_Log(L"InjectTAP %s%d -> %08X", Traits::kConnectionPrefix, i, hr);
                 break;
             }
         }
@@ -123,11 +147,14 @@ struct XamlHook {
     }
 
     static void ScheduleRetry() {
+        if (stopping) {
+            return;
+        }
         if (!retryTimer) {
             retriesLeft = 20;
             retryTimer = CreateThreadpoolTimer(
                 [](PTP_CALLBACK_INSTANCE, PVOID, PTP_TIMER) {
-                    if (tapInjected || --retriesLeft < 0) {
+                    if (stopping || tapInjected || --retriesLeft < 0) {
                         return;
                     }
                     tapInjected = true;
@@ -147,8 +174,11 @@ struct XamlHook {
 
     // Enables the current thread and makes sure the TAP is attached.
     static void EnableCurrentThread() {
-        DbgLog(L"EnableCurrentThread %s (already injected: %d)", Traits::kConnectionPrefix, (int)tapInjected.load());
+        if (stopping || threadEnabled) {
+            return;
+        }
         threadEnabled = true;
+        RegisterCurrentThread();
         if (tapInjected.exchange(true)) {
             return;
         }
@@ -182,8 +212,48 @@ struct XamlHook {
         threadEnabled = false;
     }
 
-    // Call after every enabled thread was torn down.
+    // Runs TeardownCurrentThread on every enabled thread that still exists,
+    // through its dispatcher queue, and waits for each one.
+    static void TeardownAllThreads() {
+        AcquireSRWLockExclusive(&enabledThreadsLock);
+        auto threads = std::move(enabledThreads);
+        enabledThreads.clear();
+        ReleaseSRWLockExclusive(&enabledThreadsLock);
+
+        for (auto& thread : threads) {
+            if (thread.id == GetCurrentThreadId()) {
+                TeardownCurrentThread();
+            } else if (thread.queue && thread.handle) {
+                HANDLE done = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+                bool queued = false;
+                try {
+                    queued = done && thread.queue.TryEnqueue([done] {
+                        if (threadEnabled) {
+                            TeardownCurrentThread();
+                        }
+                        SetEvent(done);
+                    });
+                } catch (...) {
+                }
+                if (queued) {
+                    // Either the teardown ran, or the thread (and with it
+                    // everything it held) is gone.
+                    HANDLE waits[] = {done, thread.handle};
+                    WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                }
+                if (done) {
+                    CloseHandle(done);
+                }
+            }
+            if (thread.handle) {
+                CloseHandle(thread.handle);
+            }
+        }
+    }
+
+    // Call after TeardownAllThreads.
     static void Detach() {
+        stopping = true;
         if (retryTimer) {
             SetThreadpoolTimer(retryTimer, nullptr, 0, 0);
             WaitForThreadpoolTimerCallbacks(retryTimer, TRUE);
@@ -191,6 +261,7 @@ struct XamlHook {
             retryTimer = nullptr;
         }
         if (auto w = ExchangeWatcher(nullptr)) {
+            w->WaitForAdviseThread();
             w->Unadvise();
         }
     }
@@ -204,9 +275,10 @@ class VisualTreeWatcher
    public:
     explicit VisualTreeWatcher(winrt::com_ptr<IUnknown> site) : m_diag(site.as<IXamlDiagnostics>()) {
         m_diag->QueryInterface(IID_IXamlDiagnosticsTestHooks, m_testHooks.put_void());
-        // AdviseVisualTreeChange can hang when called from this thread.
+        // AdviseVisualTreeChange can hang when called from this thread. The
+        // handle is kept so that Detach() can wait for the call to return.
         this->AddRef();
-        HANDLE thread = CreateThread(
+        m_adviseThread = CreateThread(
             nullptr, 0,
             [](LPVOID p) -> DWORD {
                 auto self = reinterpret_cast<VisualTreeWatcher*>(p);
@@ -218,10 +290,20 @@ class VisualTreeWatcher
                 return 0;
             },
             this, 0, nullptr);
-        if (thread) {
-            CloseHandle(thread);
-        } else {
+        if (!m_adviseThread) {
             this->Release();
+        }
+    }
+
+    ~VisualTreeWatcher() {
+        if (m_adviseThread) {
+            CloseHandle(m_adviseThread);
+        }
+    }
+
+    void WaitForAdviseThread() {
+        if (m_adviseThread) {
+            WaitForSingleObject(m_adviseThread, INFINITE);
         }
     }
 
@@ -237,10 +319,6 @@ class VisualTreeWatcher
     HRESULT STDMETHODCALLTYPE OnVisualTreeChange(ParentChildRelation relation,
                                                  VisualElement element,
                                                  VisualMutationType mutation) override try {
-        static thread_local int reports;
-        if (++reports <= 3 || reports % 500 == 0) {
-            DbgLog(L"%s report #%d on thread, enabled=%d type=%s", Traits::kConnectionPrefix, reports, (int)Hook::threadEnabled, element.Type ? element.Type : L"?");
-        }
         if (!Hook::threadEnabled) {
             return S_OK;
         }
@@ -271,6 +349,7 @@ class VisualTreeWatcher
 
     winrt::com_ptr<IXamlDiagnostics> m_diag;
     winrt::com_ptr<IXamlDiagnosticsTestHooks> m_testHooks;
+    HANDLE m_adviseThread = nullptr;
 };
 
 template <class Traits>
@@ -300,7 +379,6 @@ class TAP : public winrt::implements<TAP<Traits>, IObjectWithSite, winrt::non_ag
             previous->Unadvise();
         }
         m_site.copy_from(site);
-        DbgLog(L"SetSite %s site=%p", Traits::kConnectionPrefix, site);
         if (m_site) {
             // Undo the reference InitializeXamlDiagnosticsEx took on our DLL.
             FreeLibrary(GetCurrentModuleHandle());
@@ -364,6 +442,8 @@ struct AppliedValues {
     void Set(DependencyObject const& d, DependencyProperty const& dp, wf::IInspectable const& value) {
         Entry* entry = Find(d, dp);
         if (!entry) {
+            // Elements that were destroyed can't call back; forget them.
+            std::erase_if(entries, [](Entry const& e) { return !e.element.get(); });
             entries.push_back({winrt::make_weak(d), dp, d.ReadLocalValue(dp), value, 0});
             entry = &entries.back();
             entry->token = d.RegisterPropertyChangedCallback(
@@ -372,7 +452,6 @@ struct AppliedValues {
                         return;
                     }
                     if (Entry* e = Find(sender, prop); e && sender.ReadLocalValue(prop) != e->value) {
-                        DbgLog(L"property changed back by the app, re-applying");
                         reapplying = true;
                         try {
                             sender.SetValue(prop, e->value);

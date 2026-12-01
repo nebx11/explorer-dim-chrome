@@ -49,7 +49,7 @@ Every part can be switched off in the settings, and colours follow the system th
 2. Windhawk → **Create a New Mod**, replace the template with the contents of [`explorer-dim-chrome.wh.cpp`](explorer-dim-chrome.wh.cpp), click **Compile Mod**, then **Exit Editing Mode**.
 3. Restart Explorer (Task Manager → *Windows Explorer* → **Restart**).
 
-Don't run it together with *Windows 11 File Explorer Styler*, *Windows 11 Taskbar Styler*, *Windows 11 Start Menu Styler* or *Taskbar tray icon spacing and grid*. This mod covers what those were used for here, and only one mod at a time can attach to a XAML framework in a process.
+Don't run it together with *Windows 11 File Explorer Styler*, *Windows 11 Taskbar Styler*, *Windows 11 Start Menu Styler*, *Windows 11 Notification Center Styler*, UWPSpy or TranslucentTB: they all use XAML diagnostics, and only one of them can attach to a XAML framework in a process. Turn off *Taskbar tray icon spacing and grid* too, since this mod includes its tray layout.
 
 ## Settings
 
@@ -79,7 +79,7 @@ Don't run it together with *Windows 11 File Explorer Styler*, *Windows 11 Taskba
 | Search panel border | SearchHost.exe | XAML diagnostics on system XAML |
 | Nav pane and file list dimming | explorer.exe | Hooks on uxtheme/GDI drawing (scrollbars, chevrons, pins, separators, highlights) |
 | Tray icon layout | explorer.exe | Symbol hooks on the taskbar's tray code |
-| Window borders, title bars | explorer.exe (one process) | `DwmSetWindowAttribute` on every top-level window |
+| Window borders, title bars | explorer.exe (the process that owns the taskbar) | `DwmSetWindowAttribute` on every top-level window |
 
 Values the mod sets are "sticky": if Windows changes one back, the mod sets it again. Disabling the mod restores the original values.
 
@@ -90,7 +90,7 @@ Values the mod sets are "sticky": if Windows changes one back, the mod sets it a
 | File | Contents |
 |---|---|
 | `header.inc.cpp` | Mod metadata, readme and settings |
-| `prelude.inc.cpp` | Includes, shared helpers, optional debug log |
+| `prelude.inc.cpp` | Includes and shared helpers |
 | `dimchrome.inc.cpp` | Win32 dimming and window frames |
 | `xaml_tap.inc.cpp` | Generic XAML attach (TAP), sticky property tracking |
 | `explorer_xaml.inc.cpp` | File Explorer header rules |
@@ -102,8 +102,22 @@ Values the mod sets are "sticky": if Windows changes one back, the mod sets it a
 .\build.ps1 -Compile
 ```
 
-`-Compile` checks the build with the compiler bundled with Windhawk. For a diagnostic build, add `-DDIMCHROME_DEBUG_LOG=1` to `@compilerOptions` in `header.inc.cpp`. It then logs to `%TEMP%\explorer-dim-chrome.log`. Search runs sandboxed, so its log goes to `%LOCALAPPDATA%\Packages\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\AC\Temp`.
+`-Compile` checks the build with the compiler bundled with Windhawk. The mod logs through Windhawk: turn on logging in the mod's Advanced tab to see it.
 
+## Why one mod, and credits
+
+The parts are bundled on purpose: the calm, borderless look only works when every surface changes together and shares the same few tones (`#191919` body, `#202020` header, `#262626` lines), tuned from one settings page. Some parts overlap with existing Windhawk mods, which are great choices if you only want one piece:
+
+| Part | Related mod | Author |
+|---|---|---|
+| Tray icon layout (code included, GPL-3.0) | [Taskbar tray icon spacing and grid](https://windhawk.net/mods/taskbar-notification-icon-spacing) | [m417z](https://github.com/m417z) |
+| XAML styling approach | Windows 11 [File Explorer](https://windhawk.net/mods/windows-11-file-explorer-styler), [Taskbar](https://windhawk.net/mods/windows-11-taskbar-styler), [Start Menu](https://windhawk.net/mods/windows-11-start-menu-styler) and [Notification Center](https://windhawk.net/mods/windows-11-notification-center-styler) Styler | [m417z](https://github.com/m417z) |
+| Shell and window borders | [Windows Border Switch](https://windhawk.net/mods/windows-border-switch) | [CTravkin](https://github.com/CTravkin) |
+| Window borders | [Invisible Window Borders](https://windhawk.net/mods/invisible-borders) | [Bo0ii](https://github.com/Bo0ii) |
+| Title bar colours | [Windows 11 Custom Title Bar Colours](https://windhawk.net/mods/win11-custom-title-bar-colours) | [Th3Fanbus](https://github.com/Th3Fanbus) |
+| Title bar colours | [Auto Custom Titlebar Colors](https://windhawk.net/mods/auto-custom-titlebar-colors) | [Lone](https://github.com/Louis047) |
+
+New in this mod: the dimming of File Explorer's Win32 parts (scrollbars, tree chevrons, pins, separators, hover and selection highlights) and matching the File Explorer header to the window body.
 ## License
 
 GPL-3.0. The tray layout code is from [Taskbar tray icon spacing and grid](https://github.com/ramensoftware/windhawk-mods/blob/main/mods/taskbar-notification-icon-spacing.wh.cpp) by [m417z](https://github.com/m417z). The XAML attach approach follows his Windows 11 File Explorer, Taskbar and Start Menu Styler mods. All of those are also GPL-3.0.

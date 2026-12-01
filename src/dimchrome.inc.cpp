@@ -37,18 +37,15 @@ void LoadSettings() {
     g_settings.removeBorders = Wh_GetIntSetting(L"removeWindowBorders");
 
     g_settings.captionColorRef = 0xFFFFFFFF;
-    PCWSTR color = Wh_GetStringSetting(L"darkTitleBarColor");
-    if (color) {
-        PCWSTR hex = color[0] == L'#' ? color + 1 : color;
-        if (wcslen(hex) == 6) {
-            wchar_t* end = nullptr;
-            unsigned long rgb = wcstoul(hex, &end, 16);
-            if (end && *end == 0) {
-                g_settings.captionColorRef =
-                    RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
-            }
+    auto color = WindhawkUtils::StringSetting::make(L"darkTitleBarColor");
+    PCWSTR hex = color.get()[0] == L'#' ? color.get() + 1 : color.get();
+    if (wcslen(hex) == 6) {
+        wchar_t* end = nullptr;
+        unsigned long rgb = wcstoul(hex, &end, 16);
+        if (end && *end == 0) {
+            g_settings.captionColorRef =
+                RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
         }
-        Wh_FreeStringSetting(color);
     }
 }
 
@@ -108,15 +105,42 @@ constexpr COLORREF kDarkPaneBackground = RGB(0x19, 0x19, 0x19);
 
 enum class Kind { Other, TreeView, ScrollBar };
 
+// What the mod needs to know about a theme handle, worked out once when the
+// handle is opened (or first drawn with) instead of on every paint.
+struct ThemeInfo {
+    Kind kind = Kind::Other;
+    bool listView = false;     // LVP_LISTITEM highlights
+    bool previewPane = false;  // pane splitter
+    bool probed = false;       // class unknown, identified by its parts
+};
+
 SRWLOCK g_themeLock = SRWLOCK_INIT;
-std::unordered_map<HTHEME, std::wstring> g_themeClass;
+std::unordered_map<HTHEME, ThemeInfo> g_themes;
+
+ThemeInfo InfoFromClassList(LPCWSTR classList) {
+    std::wstring_view cls = classList;
+    ThemeInfo info;
+    info.kind = ContainsNoCase(cls, L"TreeView")    ? Kind::TreeView
+                : ContainsNoCase(cls, L"ScrollBar") ? Kind::ScrollBar
+                                                    : Kind::Other;
+    info.listView = ContainsNoCase(cls, L"ListView");
+    info.previewPane = ContainsNoCase(cls, L"PreviewPane");
+    return info;
+}
 
 void RememberTheme(HTHEME h, LPCWSTR classList) {
     if (!h || !classList) {
         return;
     }
+    ThemeInfo info = InfoFromClassList(classList);
     AcquireSRWLockExclusive(&g_themeLock);
-    g_themeClass[h] = classList;
+    g_themes[h] = info;
+    ReleaseSRWLockExclusive(&g_themeLock);
+}
+
+void ForgetTheme(HTHEME h) {
+    AcquireSRWLockExclusive(&g_themeLock);
+    g_themes.erase(h);
     ReleaseSRWLockExclusive(&g_themeLock);
 }
 
@@ -135,37 +159,22 @@ Kind ProbeKind(HTHEME th) {
     return Kind::Other;
 }
 
-Kind KindOfName(std::wstring_view cls) {
-    if (ContainsNoCase(cls, L"TreeView")) {
-        return Kind::TreeView;
-    }
-    if (ContainsNoCase(cls, L"ScrollBar")) {
-        return Kind::ScrollBar;
-    }
-    return Kind::Other;
-}
-
-// Returns the class name (real, or "?Probed" for unknown handles).
-Kind KindOf(HTHEME th, std::wstring* nameOut) {
-    std::wstring cls;
+ThemeInfo InfoOf(HTHEME th) {
     AcquireSRWLockShared(&g_themeLock);
-    auto it = g_themeClass.find(th);
-    if (it != g_themeClass.end()) {
-        cls = it->second;
-    }
+    auto it = g_themes.find(th);
+    bool found = it != g_themes.end();
+    ThemeInfo info = found ? it->second : ThemeInfo{};
     ReleaseSRWLockShared(&g_themeLock);
-
-    if (cls.empty()) {
-        Kind k = ProbeKind(th);
-        cls = k == Kind::ScrollBar  ? L"?ScrollBar"
-              : k == Kind::TreeView ? L"?TreeView"
-                                    : L"?other";
-        AcquireSRWLockExclusive(&g_themeLock);
-        g_themeClass[th] = cls;
-        ReleaseSRWLockExclusive(&g_themeLock);
+    if (found) {
+        return info;
     }
-    *nameOut = cls;
-    return KindOfName(cls);
+
+    info.kind = ProbeKind(th);
+    info.probed = true;
+    AcquireSRWLockExclusive(&g_themeLock);
+    g_themes[th] = info;
+    ReleaseSRWLockExclusive(&g_themeLock);
+    return info;
 }
 
 using OpenThemeData_t = HTHEME(WINAPI*)(HWND, LPCWSTR);
@@ -192,34 +201,39 @@ HTHEME WINAPI OpenThemeDataForDpi_Hook(HWND hwnd, LPCWSTR cls, UINT dpi) {
     return h;
 }
 
+// A closed handle value can be reused for another class.
+using CloseThemeData_t = decltype(&CloseThemeData);
+CloseThemeData_t CloseThemeData_Orig;
+HRESULT WINAPI CloseThemeData_Hook(HTHEME h) {
+    ForgetTheme(h);
+    return CloseThemeData_Orig(h);
+}
 // ---------------------------------------------------------------- dim levels
 
 // Hover/selection backgrounds of tree items (nav pane) and list items (file
 // list). These fade toward transparent so the pane background shows through.
-int HighlightLevel(Kind kind, std::wstring_view cls, int part, int state) {
+int HighlightLevel(ThemeInfo const& info, int part, int state) {
     if (g_settings.highlightStrength >= 100 || part != 1 || state <= 1) {
         return -1;
     }
-    if (kind == Kind::TreeView) {  // TVP_TREEITEM
-        return g_settings.highlightStrength;
-    }
-    if (ContainsNoCase(cls, L"ListView")) {  // LVP_LISTITEM
+    if (info.kind == Kind::TreeView || info.listView) {  // TVP_TREEITEM, LVP_LISTITEM
         return g_settings.highlightStrength;
     }
     return -1;
 }
 
 // Brightness (0..100) to draw a part at, or -1 to leave it untouched.
-int DimLevel(Kind kind, std::wstring_view cls, int part, int state, LPCRECT rc) {
-    int normal = g_settings.strength, hover = g_settings.hoverStrength;
+int DimLevel(ThemeInfo const& info, int part, int state, LPCRECT rc) {
+    int normal = g_settings.strength;
+    int hover = g_settings.hoverStrength;
+    Kind kind = info.kind;
 
     // Vertical pane splitters (PreviewPane class, parts 3/4: a few px wide,
     // full height). The class is often unknown, so also match by shape.
     if (g_settings.dimSeparators && (part == 3 || part == 4)) {
         int w = rc->right - rc->left, h = rc->bottom - rc->top;
         bool shape = w > 0 && w <= 4 && h >= 100;
-        if (ContainsNoCase(cls, L"PreviewPane") ||
-            (shape && !cls.empty() && cls[0] == L'?' && kind == Kind::Other)) {
+        if (info.previewPane || (shape && info.probed && kind == Kind::Other)) {
             return normal;
         }
     }
@@ -324,15 +338,29 @@ bool DrawFaded(HDC hdc, RECT r, int level, bool transparentBase, DrawFn draw) {
             }
         }
 
+        // The dominant colour. Theme parts use only a few colours, so a few
+        // slots are enough; anti-aliased edge pixels don't win anyway.
         DWORD base = 0;
         if (!transparentBase) {
-            std::unordered_map<DWORD, int> counts;
+            constexpr int kSlots = 8;
+            DWORD colors[kSlots];
+            int counts[kSlots] = {};
+            int used = 0;
             int best = -1;
             for (size_t i = 0; i < n; ++i) {
-                int c = ++counts[px[i]];
-                if (c > best) {
-                    best = c;
-                    base = px[i];
+                int slot = 0;
+                while (slot < used && colors[slot] != px[i]) {
+                    ++slot;
+                }
+                if (slot == used) {
+                    if (used == kSlots) {
+                        continue;
+                    }
+                    colors[used++] = px[i];
+                }
+                if (++counts[slot] > best) {
+                    best = counts[slot];
+                    base = colors[slot];
                 }
             }
         }
@@ -374,12 +402,11 @@ HRESULT WINAPI DrawThemeBackground_Hook(HTHEME th,
                                         LPCRECT rc,
                                         LPCRECT clip) {
     if (rc) {
-        std::wstring cls;
-        Kind kind = KindOf(th, &cls);
-        int level = HighlightLevel(kind, cls, part, state);
+        ThemeInfo info = InfoOf(th);
+        int level = HighlightLevel(info, part, state);
         bool toTransparent = level >= 0;
         if (!toTransparent) {
-            level = DimLevel(kind, cls, part, state, rc);
+            level = DimLevel(info, part, state, rc);
         }
         if (level >= 0 && level < 100) {
             RECT r = *rc;
@@ -406,12 +433,11 @@ HRESULT WINAPI DrawThemeBackgroundEx_Hook(HTHEME th,
                                           LPCRECT rc,
                                           const DTBGOPTS* opts) {
     if (rc) {
-        std::wstring cls;
-        Kind kind = KindOf(th, &cls);
-        int level = HighlightLevel(kind, cls, part, state);
+        ThemeInfo info = InfoOf(th);
+        int level = HighlightLevel(info, part, state);
         bool toTransparent = level >= 0;
         if (!toTransparent) {
-            level = DimLevel(kind, cls, part, state, rc);
+            level = DimLevel(info, part, state, rc);
         }
         if (level >= 0 && level < 100) {
             RECT r = *rc;
@@ -489,7 +515,7 @@ BOOL WINAPI GdiAlphaBlend_Hook(HDC d,
                                int sh,
                                BLENDFUNCTION bf) {
     if (g_settings.dimPins && g_settings.strength < 100 &&
-        (bf.AlphaFormat & AC_SRC_ALPHA) && w <= 48 && h <= 48) {
+        (bf.AlphaFormat & AC_SRC_ALPHA) && w <= 48 && h <= 48 && IsDarkMode()) {
         BITMAP bm = {};
         HGDIOBJ src = GetCurrentObject(s, OBJ_BITMAP);
         if (src && GetObjectW(src, sizeof(bm), &bm) && bm.bmBitsPixel == 32 &&
@@ -504,20 +530,26 @@ BOOL WINAPI GdiAlphaBlend_Hook(HDC d,
 
 // ---------------------------------------------------------------- window frames
 // Removes the 1px DWM border and sets a dark-mode title bar colour on every
-// top-level window. Runs on its own thread in one explorer.exe process only.
+// top-level window. Runs on its own thread in the explorer.exe process that
+// owns the taskbar (the shell process), started when the taskbar exists.
 
 namespace frame {
 
-constexpr int kBorderColor = 34;   // DWMWA_BORDER_COLOR
-constexpr int kCaptionColor = 35;  // DWMWA_CAPTION_COLOR
+constexpr DWORD kBorderColor = 34;   // DWMWA_BORDER_COLOR
+constexpr DWORD kCaptionColor = 35;  // DWMWA_CAPTION_COLOR
+constexpr DWORD kTextColor = 36;     // DWMWA_TEXT_COLOR
 constexpr DWORD kColorNone = 0xFFFFFFFE;
 constexpr DWORD kColorDefault = 0xFFFFFFFF;
+constexpr COLORREF kLightCaptionText = RGB(0xFF, 0xFF, 0xFF);
 constexpr UINT kMsgReapply = WM_APP + 1;
 
-HANDLE g_mutex;
+std::atomic<bool> g_started;
 HANDLE g_thread;
 DWORD g_threadId;
-std::atomic<bool> g_lastDark{true};
+
+// Frame thread only.
+bool g_dark = true;
+std::unordered_set<HWND> g_touched;  // windows the mod changed
 
 // Explorer's own popups (WinUI 3 context menus) set their border colour each
 // time they open; keep it at "none" while border removal is on.
@@ -525,7 +557,7 @@ std::atomic<bool> g_guardBorders{false};
 using DwmSetWindowAttribute_t = decltype(&DwmSetWindowAttribute);
 DwmSetWindowAttribute_t DwmSetWindowAttribute_Orig;
 HRESULT WINAPI DwmSetWindowAttribute_Hook(HWND hwnd, DWORD attr, LPCVOID value, DWORD size) {
-    if (attr == (DWORD)kBorderColor && g_guardBorders && value && size == sizeof(DWORD) &&
+    if (attr == kBorderColor && g_guardBorders && value && size == sizeof(DWORD) &&
         *(const DWORD*)value != kColorNone) {
         DWORD none = kColorNone;
         return DwmSetWindowAttribute_Orig(hwnd, attr, &none, sizeof(none));
@@ -533,92 +565,143 @@ HRESULT WINAPI DwmSetWindowAttribute_Hook(HWND hwnd, DWORD attr, LPCVOID value, 
     return DwmSetWindowAttribute_Orig(hwnd, attr, value, size);
 }
 
-void Apply(HWND hwnd, bool restore) {
-    DWORD border =
-        (!restore && g_settings.removeBorders) ? kColorNone : kColorDefault;
-    DWORD caption = kColorDefault;
-    if (!restore && g_settings.captionColorRef != kColorDefault &&
-        g_lastDark) {
-        caption = g_settings.captionColorRef;
-    }
-    DwmSetWindowAttribute(hwnd, kBorderColor, &border, sizeof(border));
-    DwmSetWindowAttribute(hwnd, kCaptionColor, &caption, sizeof(caption));
+HRESULT SetAttribute(HWND hwnd, DWORD attr, DWORD value) {
+    auto set = DwmSetWindowAttribute_Orig ? DwmSetWindowAttribute_Orig : DwmSetWindowAttribute;
+    return set(hwnd, attr, &value, sizeof(value));
 }
 
-void ApplyAll(bool restore) {
+void Apply(HWND hwnd) {
+    bool caption = g_settings.captionColorRef != kColorDefault && g_dark;
+    if (!g_settings.removeBorders && !caption && !g_touched.contains(hwnd)) {
+        return;
+    }
+    SetAttribute(hwnd, kBorderColor, g_settings.removeBorders ? kColorNone : kColorDefault);
+    SetAttribute(hwnd, kCaptionColor, caption ? g_settings.captionColorRef : kColorDefault);
+    // Apps without dark title bars keep dark caption text; make it readable.
+    SetAttribute(hwnd, kTextColor, caption ? kLightCaptionText : kColorDefault);
+    g_touched.insert(hwnd);
+}
+
+void ApplyAll() {
     EnumWindows(
-        [](HWND hwnd, LPARAM lParam) -> BOOL {
-            Apply(hwnd, lParam != 0);
+        [](HWND hwnd, LPARAM) -> BOOL {
+            Apply(hwnd);
             return TRUE;
         },
-        restore);
+        0);
 }
 
-void CALLBACK OnWinEvent(HWINEVENTHOOK,
-                         DWORD,
-                         HWND hwnd,
-                         LONG idObject,
-                         LONG,
-                         DWORD,
-                         DWORD) {
-    if (idObject == OBJID_WINDOW && hwnd && GetAncestor(hwnd, GA_ROOT) == hwnd) {
-        Apply(hwnd, false);
+// Puts back the defaults on the windows the mod changed (and that still exist).
+void RestoreTouched() {
+    for (HWND hwnd : g_touched) {
+        if (IsWindow(hwnd)) {
+            SetAttribute(hwnd, kBorderColor, kColorDefault);
+            SetAttribute(hwnd, kCaptionColor, kColorDefault);
+            SetAttribute(hwnd, kTextColor, kColorDefault);
+        }
+    }
+    g_touched.clear();
+}
+
+void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
+    if (idObject != OBJID_WINDOW || !hwnd) {
+        return;
+    }
+    if (event == EVENT_OBJECT_DESTROY) {
+        g_touched.erase(hwnd);
+    } else if (GetAncestor(hwnd, GA_ROOT) == hwnd) {
+        Apply(hwnd);
     }
 }
 
-DWORD WINAPI ThreadProc(LPVOID) {
+bool ReadDarkMode() {
+    DWORD v = 1;
+    DWORD size = sizeof(v);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &size);
+    return v == 0;
+}
+
+DWORD WINAPI ThreadProc(LPVOID readyEvent) {
     MSG msg;
-    // make sure the thread has a message queue before signalling readiness
+    // Create the message queue before Start() returns, so that a WM_QUIT
+    // posted by Stop() can't be lost.
     PeekMessage(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    SetEvent((HANDLE)readyEvent);
 
-    g_lastDark = IsDarkMode();
-    ApplyAll(false);
+    // Dark mode changes are signalled through the Personalize key.
+    HKEY key = nullptr;
+    HANDLE changed = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
+                  KEY_NOTIFY, &key);
+    auto watch = [&] {
+        if (key && changed) {
+            RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET, changed, TRUE);
+        }
+    };
+    watch();
 
-    HWINEVENTHOOK hook =
-        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, nullptr,
-                        OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
-    UINT_PTR timer = SetTimer(nullptr, 0, 2000, nullptr);
+    g_dark = ReadDarkMode();
+    ApplyAll();
+    HWINEVENTHOOK hookShow =
+        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
 
-    while (GetMessage(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_TIMER && msg.hwnd == nullptr) {
-            bool dark = IsDarkMode();
-            if (dark != g_lastDark) {
-                g_lastDark = dark;
-                ApplyAll(false);
+    bool quit = false;
+    while (!quit) {
+        DWORD count = changed ? 1 : 0;
+        DWORD r = MsgWaitForMultipleObjects(count, &changed, FALSE, INFINITE, QS_ALLINPUT);
+        if (count && r == WAIT_OBJECT_0) {
+            watch();
+            bool dark = ReadDarkMode();
+            if (dark != g_dark) {
+                g_dark = dark;
+                ApplyAll();
             }
             continue;
         }
-        if (msg.message == kMsgReapply) {
-            g_lastDark = IsDarkMode();
-            ApplyAll(false);
-            continue;
+        while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                quit = true;
+                break;
+            }
+            if (msg.message == kMsgReapply && !msg.hwnd) {
+                g_dark = ReadDarkMode();
+                ApplyAll();
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
         }
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
     }
 
-    if (timer) {
-        KillTimer(nullptr, timer);
+    if (hookShow) {
+        UnhookWinEvent(hookShow);
     }
-    if (hook) {
-        UnhookWinEvent(hook);
+    RestoreTouched();
+    if (key) {
+        RegCloseKey(key);
     }
-    ApplyAll(true);
+    if (changed) {
+        CloseHandle(changed);
+    }
     return 0;
 }
 
+// Called in the shell process once the taskbar window exists (from
+// Wh_ModAfterInit, or when Explorer creates the taskbar after the mod loaded).
 void Start() {
-    // explorer.exe can run as several processes; only one should do this.
-    g_mutex = CreateMutex(nullptr, FALSE, L"Local\\WindhawkExplorerDimChromeFrames");
-    if (!g_mutex) {
+    if (g_started.exchange(true)) {
         return;
     }
-    if (WaitForSingleObject(g_mutex, 0) != WAIT_OBJECT_0) {
-        CloseHandle(g_mutex);
-        g_mutex = nullptr;
+    HANDLE ready = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+    if (!ready) {
         return;
     }
-    g_thread = CreateThread(nullptr, 0, ThreadProc, nullptr, 0, &g_threadId);
+    g_thread = CreateThread(nullptr, 0, ThreadProc, ready, 0, &g_threadId);
+    if (g_thread) {
+        WaitForSingleObject(ready, INFINITE);
+    }
+    CloseHandle(ready);
 }
 
 void Reapply() {
@@ -631,15 +714,16 @@ void Stop() {
     g_guardBorders = false;
     if (g_thread) {
         PostThreadMessage(g_threadId, WM_QUIT, 0, 0);
-        WaitForSingleObject(g_thread, 5000);
+        WaitForSingleObject(g_thread, INFINITE);
         CloseHandle(g_thread);
         g_thread = nullptr;
     }
-    if (g_mutex) {
-        ReleaseMutex(g_mutex);
-        CloseHandle(g_mutex);
-        g_mutex = nullptr;
-    }
+}
+
+bool IsShellProcess() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(FindWindow(L"Shell_TrayWnd", nullptr), &pid);
+    return pid == GetCurrentProcessId();
 }
 
 }  // namespace frame
@@ -648,9 +732,9 @@ void Stop() {
 
 template <typename T>
 void HookExport(HMODULE module, const char* name, T hook, T* original) {
-    void* target = module ? (void*)GetProcAddress(module, name) : nullptr;
+    auto target = module ? reinterpret_cast<T>(GetProcAddress(module, name)) : nullptr;
     if (target) {
-        Wh_SetFunctionHook(target, (void*)hook, (void**)original);
+        WindhawkUtils::SetFunctionHook(target, hook, original);
     } else {
         Wh_Log(L"Missing export %S", name);
     }
@@ -658,21 +742,16 @@ void HookExport(HMODULE module, const char* name, T hook, T* original) {
 
 // Explorer-only hooks (called from Wh_ModInit in explorer.exe).
 void Init() {
-    HMODULE ux = LoadLibraryEx(L"uxtheme.dll", nullptr,
-                               LOAD_LIBRARY_SEARCH_SYSTEM32);
-    HookExport(ux, "DrawThemeBackground", DrawThemeBackground_Hook,
-               &DrawThemeBackground_Next);
-    HookExport(ux, "DrawThemeBackgroundEx", DrawThemeBackgroundEx_Hook,
-               &DrawThemeBackgroundEx_Next);
-    HookExport(GetModuleHandle(L"gdi32.dll"), "Polyline", Polyline_Hook,
-               &Polyline_Next);
+    HMODULE ux = LoadLibraryEx(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE gdi = GetModuleHandle(L"gdi32.dll");
+    HookExport(ux, "DrawThemeBackground", DrawThemeBackground_Hook, &DrawThemeBackground_Next);
+    HookExport(ux, "DrawThemeBackgroundEx", DrawThemeBackgroundEx_Hook, &DrawThemeBackgroundEx_Next);
+    HookExport(gdi, "Polyline", Polyline_Hook, &Polyline_Next);
     HookExport(ux, "OpenThemeData", OpenThemeData_Hook, &OpenThemeData_Orig);
-    HookExport(ux, "OpenThemeDataEx", OpenThemeDataEx_Hook,
-               &OpenThemeDataEx_Orig);
-    HookExport(ux, "OpenThemeDataForDpi", OpenThemeDataForDpi_Hook,
-               &OpenThemeDataForDpi_Orig);
-    HookExport(GetModuleHandle(L"gdi32.dll"), "GdiAlphaBlend",
-               GdiAlphaBlend_Hook, &GdiAlphaBlend_Orig);
+    HookExport(ux, "OpenThemeDataEx", OpenThemeDataEx_Hook, &OpenThemeDataEx_Orig);
+    HookExport(ux, "OpenThemeDataForDpi", OpenThemeDataForDpi_Hook, &OpenThemeDataForDpi_Orig);
+    HookExport(ux, "CloseThemeData", CloseThemeData_Hook, &CloseThemeData_Orig);
+    HookExport(gdi, "GdiAlphaBlend", GdiAlphaBlend_Hook, &GdiAlphaBlend_Orig);
     if (g_settings.removeBorders) {
         frame::g_guardBorders = true;
         HookExport(LoadLibraryEx(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "DwmSetWindowAttribute",
@@ -681,6 +760,13 @@ void Init() {
 }
 
 void AfterInit() {
+    if (frame::IsShellProcess()) {
+        frame::Start();
+    }
+}
+
+// The taskbar was just created on this thread: this is the shell process.
+void OnTaskbarCreated() {
     frame::Start();
 }
 
@@ -688,9 +774,4 @@ void Uninit() {
     frame::Stop();
 }
 
-void SettingsChanged() {
-    frame::Reapply();
-}
-
 }  // namespace dimchrome
-
